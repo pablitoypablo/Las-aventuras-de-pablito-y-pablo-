@@ -253,6 +253,8 @@ export class GameRunner {
   private gpAxisLeft = false;
   private gpAxisRight = false;
   private gpJumpHeld = false;
+  private targetFps: 60 | 80 | 120 = 80;
+  private accumulator = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -271,6 +273,10 @@ export class GameRunner {
     preloadLevelBackgrounds(LEVELS.map((l) => l.backgroundUrl));
   }
 
+  public setTargetFps(fps: 60 | 80 | 120) {
+    this.targetFps = fps;
+  }
+
   public startLoop() {
     if (this.rafId !== null) return;
     this.lastTime = performance.now();
@@ -280,9 +286,14 @@ export class GameRunner {
       const dt = Math.min(rawDt, 0.05);
 
       if (this.phase === 'PLAYING') {
-        this.stepSimulation(dt);
+        const stepDt = 1 / this.targetFps;
+        this.accumulator = Math.min(0.1, this.accumulator + dt);
+        while (this.accumulator >= stepDt) {
+          this.stepSimulation(stepDt);
+          this.accumulator -= stepDt;
+        }
         this.hudSyncTimer += dt;
-        if (this.hudSyncTimer >= 0.06) {
+        if (this.hudSyncTimer >= 0.05) {
           this.hudSyncTimer = 0;
           this.onHudUpdate(this.getSnapshot());
         }
@@ -324,6 +335,7 @@ export class GameRunner {
     this.clearInputs();
     this.setPhase('PLAYING');
     sound.startMusic(this.state.level.musicTheme);
+    sound.speakCharacterLine(this.state.activeHeroId, 'start', true);
   }
 
   public syncEquipment(swordId: string, pabloSkinId: string, pablitoSkinId: string) {
@@ -522,6 +534,7 @@ export class GameRunner {
       const boss = s.monsters.find((m) => m.isBoss && m.alive);
       if (boss) {
         this.addFloatingText(boss.x, boss.y - boss.h - 24, `¡${boss.name}!`, '#fbbf24');
+        sound.speakCharacterLine(s.activeHeroId, 'boss');
       }
     }
 
@@ -539,13 +552,16 @@ export class GameRunner {
     if (!bossStillAlive && !s.bossDefeated) {
       s.bossDefeated = true;
       s.portalOpen = true;
-      sound.levelClear();
+      sound.portalWarp();
       this.addFloatingText(active.x, active.y - 70, '¡Portal Abierto!', '#38bdf8');
+      sound.speakCharacterLine(s.activeHeroId, 'portal');
     }
 
     if (s.portalOpen && Math.abs(active.x - s.level.portalX) < 38 && Math.abs(active.y - s.level.groundY) < 60) {
       s.score += 400 + s.hp * 40 + s.brothersSaved * 150;
+      sound.portalWarp();
       sound.levelClear();
+      sound.speakCharacterLine(s.activeHeroId, 'victory', true);
       if (s.level.index >= LEVELS.length - 1) {
         this.setPhase('VICTORY');
       } else {
@@ -592,6 +608,9 @@ export class GameRunner {
     if (dir !== 0) {
       hero.facing = dir as 1 | -1;
       hero.walkCycle += dt;
+      if (hero.onGround) {
+        sound.footstep(Math.abs(hero.vx) > 210);
+      }
     }
 
     if (hero.onGround) {
@@ -798,6 +817,7 @@ export class GameRunner {
     hero.squashX = 1.3;
     hero.squashY = 0.82;
     sound.kick();
+    sound.speakCharacterLine(hero.id, 'kick');
 
     const hitCenterX = hero.x + hero.facing * 36;
     const hitCenterY = hero.y - hero.h * 0.45;
@@ -953,6 +973,7 @@ export class GameRunner {
       s.score += 300;
       this.grantRainbowCoins(250);
       sound.brotherSaved();
+      sound.speakCharacterLine(s.activeHeroId, 'brother');
       this.spawnBurst(box.x, box.y - 24, '#86efac', 22);
       this.addFloatingText(box.x, box.y - 58, '¡HERMANO SALVADO! +250', '#86efac');
       s.rescuedBrothers.push({
@@ -1429,6 +1450,7 @@ export class GameRunner {
     s.shakeTimer = 0.22;
     s.shakeIntensity = 7;
     sound.hurt();
+    sound.speakCharacterLine(active.id, 'hurt');
     this.spawnBurst(active.x, active.y - 26, '#f43f5e', 14);
     this.addFloatingText(active.x, active.y - 54, `-${amount}`, '#fda4af');
 

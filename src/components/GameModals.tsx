@@ -1,4 +1,4 @@
-import { RotateCcw, Play, Home, ArrowRight, Trophy, ShoppingBag, Skull } from 'lucide-react';
+import { RotateCcw, Play, Home, ArrowRight, Trophy, ShoppingBag, Skull, Zap, SlidersHorizontal } from 'lucide-react';
 import { LEVELS } from '../game/levels';
 import { GamePhase, HudSnapshot } from '../game/types';
 
@@ -10,6 +10,7 @@ interface GameModalsProps {
   onRetryLevel: () => void;
   onNextLevel: () => void;
   onOpenShop: () => void;
+  onOpenSettings: () => void;
   onQuitToTitle: () => void;
 }
 
@@ -21,6 +22,7 @@ export function GameModals({
   onRetryLevel,
   onNextLevel,
   onOpenShop,
+  onOpenSettings,
   onQuitToTitle,
 }: GameModalsProps) {
   if (phase === 'TITLE_MENU' || phase === 'PLAYING') return null;
@@ -30,15 +32,16 @@ export function GameModals({
   const isOver = phase === 'GAME_OVER';
   const isVictory = phase === 'VICTORY';
 
-  const nextLevel = LEVELS[snap.levelIndex + 1];
+  const nextLevel = snap.levelIndex < LEVELS.length - 1 ? LEVELS[snap.levelIndex + 1] : undefined;
+  const hasRayitos = typeof snap.rayitos === 'number';
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/72 p-4">
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/78 p-4">
       <div className="w-full max-w-md rounded-2xl bg-[#1b1511] border border-[#f5e7c6]/22 p-6 sm:p-7 shadow-2xl text-[#f7f2e7]">
         {isVictory && (
           <div className="flex items-center gap-2 text-[#fbbf24] text-sm font-bold mb-2">
             <Trophy className="w-5 h-5" />
-            <span>¡Aventura Completada!</span>
+            <span>{hasRayitos ? '¡Nivel Especial 3D Completado!' : '¡Aventura Completada!'}</span>
           </div>
         )}
 
@@ -60,14 +63,40 @@ export function GameModals({
           {isVictory && '¡Victoria de Pablito y Pablo!'}
         </h2>
 
+        {isVictory && hasRayitos && (
+          <div className="mt-3 flex items-center justify-between rounded-xl bg-[#14100d] border border-[#fde047]/35 px-4 py-2.5">
+            <span className="text-xs font-bold text-[#fef08a]">Rayitos Conseguidos</span>
+            <div className="flex items-center gap-1.5">
+              {[1, 2, 3].map((slot) => {
+                const earned = (snap.rayitos ?? 0) >= slot;
+                return (
+                  <Zap
+                    key={slot}
+                    className={`w-6 h-6 ${
+                      earned
+                        ? 'text-[#fde047] fill-[#fbbf24] drop-shadow-[0_0_8px_rgba(250,204,21,0.85)]'
+                        : 'text-[#f5e7c6]/20'
+                    }`}
+                  />
+                );
+              })}
+              <span className="ml-1 text-sm font-black text-[#fde047] tabular-nums">
+                {snap.rayitos}/3
+              </span>
+            </div>
+          </div>
+        )}
+
         <p className="mt-2 text-sm text-[#e7d7b9]/85 leading-relaxed">
-          {isPaused && 'Tómate un respiro o visita la tienda para equipar espadas y skins.'}
+          {isPaused && 'Ajusta el volumen, el doblaje o los FPS, o visita la tienda para equipar espadas y skins.'}
           {isClear &&
             `Habéis derrotado al jefe gigante del nivel. Próximo destino: ${nextLevel?.name ?? ''}.`}
           {isOver &&
             `Conservas tus ${totalRainbowCoins.toLocaleString('es-ES')} Arcoíris Coins para comprar mejores espadas y skins en la tienda.`}
           {isVictory &&
-            'Malakor y todos los jefes gigantes han caído. ¡Habéis salvado a vuestros hermanos!'}
+            (hasRayitos
+              ? '¡Tiburón Megalodón y Rana Abisal derrotados bajo el mar! ¡Gran ritmo musical!'
+              : 'Malakor y todos los jefes gigantes han caído. ¡Habéis salvado a vuestros hermanos!')}
         </p>
 
         {/* Stats summary */}
@@ -91,9 +120,9 @@ export function GameModals({
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-[#e7d7b9]/65">Monstruos</div>
+            <div className="text-[11px] text-[#e7d7b9]/65">{hasRayitos ? 'Lums' : 'Monstruos'}</div>
             <div className="mt-0.5 text-base font-extrabold text-[#f7f2e7] tabular-nums">
-              {snap.defeatedCount}
+              {hasRayitos ? snap.coins : snap.defeatedCount}
             </div>
           </div>
         </div>
@@ -137,14 +166,25 @@ export function GameModals({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={onOpenShop}
-            className="min-h-[44px] flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-xl bg-[#241c17] border border-[#f472b6]/40 text-[#fef3c7] font-bold text-sm hover:bg-[#322620] transition-colors cursor-pointer"
-          >
-            <ShoppingBag className="w-4 h-4 text-[#f472b6]" />
-            <span>Tienda de Espadas y Skins</span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="min-h-[44px] flex items-center justify-center gap-2 w-full py-2.5 px-3 rounded-xl bg-[#241c17] border border-[#fbbf24]/40 text-[#fef3c7] font-bold text-xs sm:text-sm hover:bg-[#322620] transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-4 h-4 text-[#fbbf24]" />
+              <span>Ajustes y Volumen</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenShop}
+              className="min-h-[44px] flex items-center justify-center gap-2 w-full py-2.5 px-3 rounded-xl bg-[#241c17] border border-[#f472b6]/40 text-[#fef3c7] font-bold text-xs sm:text-sm hover:bg-[#322620] transition-colors cursor-pointer"
+            >
+              <ShoppingBag className="w-4 h-4 text-[#f472b6]" />
+              <span>Tienda</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -152,7 +192,7 @@ export function GameModals({
             className="min-h-[44px] flex items-center justify-center gap-2 w-full py-2.5 px-4 rounded-xl bg-transparent border border-[#f5e7c6]/15 text-[#e7d7b9] font-semibold text-sm hover:bg-white/5 transition-colors cursor-pointer"
           >
             <Home className="w-4 h-4" />
-            <span>Volver al Título</span>
+            <span>Salir al Menú</span>
           </button>
         </div>
       </div>

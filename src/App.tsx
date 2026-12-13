@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
+import { IntroScreen } from './components/IntroScreen';
+import { SettingsModal } from './components/SettingsModal';
 import { ShopModal } from './components/ShopModal';
+import { Special3DView } from './components/Special3DView';
 import { TitleScreen } from './components/TitleScreen';
 import { sound } from './game/audio';
 import { GameRunner } from './game/engine';
 import { LEVELS } from './game/levels';
 import { VIEWPORT_H, VIEWPORT_W } from './game/renderer';
-import { GamePhase, HudSnapshot, SaveProgress } from './game/types';
+import { GamePhase, GameSettings, HudSnapshot, SaveProgress } from './game/types';
+import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase';
 
 const STORAGE_KEY = 'pablito_pablo_save_v2';
+const SETTINGS_KEY = 'pablito_pablo_settings_v1';
 
 const DEFAULT_SAVE: SaveProgress = {
   unlockedLevel: 5,
@@ -22,6 +28,39 @@ const DEFAULT_SAVE: SaveProgress = {
   ownedPablitoSkins: ['pink_guard'],
   equippedPablitoSkin: 'pink_guard',
 };
+
+function getDefaultSettings(): GameSettings {
+  const showPad =
+    typeof window !== 'undefined'
+      ? window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 1024
+      : true;
+  return {
+    volume: 0.8,
+    voiceEnabled: true,
+    targetFps: 80,
+    showGamepad: showPad,
+  };
+}
+
+function loadSettings(): GameSettings {
+  const fallback = getDefaultSettings();
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<GameSettings>;
+      const fps = parsed.targetFps === 60 || parsed.targetFps === 80 || parsed.targetFps === 120 ? parsed.targetFps : 80;
+      return {
+        volume: typeof parsed.volume === 'number' ? Math.max(0, Math.min(1, parsed.volume)) : fallback.volume,
+        voiceEnabled: typeof parsed.voiceEnabled === 'boolean' ? parsed.voiceEnabled : fallback.voiceEnabled,
+        targetFps: fps,
+        showGamepad: typeof parsed.showGamepad === 'boolean' ? parsed.showGamepad : fallback.showGamepad,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
 
 function loadProgress(): SaveProgress {
   try {
@@ -78,25 +117,158 @@ const INITIAL_HUD: HudSnapshot = {
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runnerRef = useRef<GameRunner | null>(null);
+  const specialRestartRef = useRef<(() => void) | null>(null);
+  const campaignPausedByOverlayRef = useRef(false);
 
   const [save, setSave] = useState<SaveProgress>(() => loadProgress());
-  const [selectedLevel, setSelectedLevel] = useState<number>(0);
+  const saveRef = useRef<SaveProgress>(save);
+  saveRef.current = save;
+
+  const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
+
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const syncTimerRef = useRef<number | null>(null);
+
+  const [gameMode, setGameMode] = useState<'CAMPAIGN' | 'SPECIAL_3D' | null>(null);
   const [phase, setPhase] = useState<GamePhase>('TITLE_MENU');
+  const [showIntro, setShowIntro] = useState<boolean>(true);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [muted, setMuted] = useState<boolean>(false);
   const [shopOpen, setShopOpen] = useState<boolean>(false);
-  const [showGamepad, setShowGamepad] = useState<boolean>(() =>
-    typeof window !== 'undefined'
-      ? window.matchMedia('(pointer: coarse)').matches || window.innerWidth < 1024
-      : true
-  );
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
 
-  const updateSave = useCallback((updater: (prev: SaveProgress) => SaveProgress) => {
-    setSave((prev) => {
-      const next = updater(prev);
-      saveProgress(next);
+  const updateSettings = useCallback((patch: Partial<GameSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
       return next;
     });
+  }, []);
+
+  useEffect(() => {
+    sound.setVolume(settings.volume);
+    sound.setVoiceEnabled(settings.voiceEnabled);
+    runnerRef.current?.setTargetFps(settings.targetFps);
+  }, [settings.volume, settings.voiceEnabled, settings.targetFps]);
+
+  const persistToCloud = useCallback(async (next: SaveProgress) => {
+    if (!auth.currentUser) return;
+    try {
+      const response = await authFetch('/api/progress', {
+        method: 'PUT',
+        body: JSON.stringify(next),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error || 'No se pudo guardar tu progreso en la nube.');
+      }
+      setAuthError(null);
+    } catch (error) {
+      console.error('Error syncing progress to server:', error);
+      setAuthError('No se pudo guardar tu progreso en la nube.');
+    }
+  }, []);
+
+  const scheduleCloudSync = useCallback(
+    (next: SaveProgress) => {
+      if (!auth.currentUser) return;
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+      syncTimerRef.current = window.setTimeout(() => {
+        syncTimerRef.current = null;
+        void persistToCloud(next);
+      }, 300);
+    },
+    [persistToCloud]
+  );
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      if (!active) return;
+      setUser(nextUser);
+      setAuthReady(true);
+
+      if (!nextUser) {
+        return;
+      }
+
+      try {
+        const res = await authFetch('/api/progress');
+        if (!res.ok) {
+          throw new Error('No se pudo cargar tu progreso guardado.');
+        }
+        const data = (await res.json()) as { progress: SaveProgress | null };
+        if (!active) return;
+
+        if (data.progress) {
+          saveProgress(data.progress);
+          setSave(data.progress);
+        } else {
+          await persistToCloud(saveRef.current);
+        }
+        setAuthError(null);
+      } catch (error) {
+        console.error('Error loading cloud progress:', error);
+        if (active) {
+          setAuthError('No se pudo sincronizar tu progreso. Tus cambios siguen guardados localmente.');
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, [persistToCloud]);
+
+  const updateSave = useCallback(
+    (updater: (prev: SaveProgress) => SaveProgress) => {
+      setSave((prev) => {
+        const next = updater(prev);
+        saveProgress(next);
+        scheduleCloudSync(next);
+        return next;
+      });
+    },
+    [scheduleCloudSync]
+  );
+
+  const handleSignIn = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      console.error('Google Sign-In failed:', error);
+      setAuthError('No se pudo iniciar sesión con Google.');
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await logOut();
+    } catch (error) {
+      console.error('Sign-Out failed:', error);
+      setAuthError('No se pudo cerrar la sesión.');
+    } finally {
+      setAuthBusy(false);
+    }
   }, []);
 
   const handleRainbowEarned = useCallback(
@@ -109,25 +281,33 @@ export default function App() {
     [updateSave]
   );
 
+  const handleBestScore = useCallback(
+    (score: number) => {
+      updateSave((prev) => ({
+        ...prev,
+        bestScore: Math.max(prev.bestScore, score),
+      }));
+    },
+    [updateSave]
+  );
+
   const handlePhaseChange = useCallback(
     (nextPhase: GamePhase, snap: HudSnapshot) => {
       setPhase(nextPhase);
       setHud(snap);
 
       if (nextPhase === 'LEVEL_CLEAR' || nextPhase === 'VICTORY' || nextPhase === 'GAME_OVER') {
-        updateSave((prev) => ({
-          ...prev,
-          bestScore: Math.max(prev.bestScore, snap.score),
-        }));
+        handleBestScore(snap.score);
       }
     },
-    [updateSave]
+    [handleBestScore]
   );
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const runner = new GameRunner(canvas, setHud, handlePhaseChange, handleRainbowEarned);
+    runner.setTargetFps(settings.targetFps);
     runnerRef.current = runner;
     runner.startLoop();
 
@@ -135,6 +315,7 @@ export default function App() {
       runner.destroy();
       runnerRef.current = null;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handlePhaseChange, handleRainbowEarned]);
 
   useEffect(() => {
@@ -146,26 +327,42 @@ export default function App() {
   }, [save.equippedSword, save.equippedPabloSkin, save.equippedPablitoSkin]);
 
   useEffect(() => {
+    if (gameMode !== 'CAMPAIGN') return;
+    const runner = runnerRef.current;
+    if (!runner) return;
+    const anyOverlay = shopOpen || settingsOpen;
+    if (anyOverlay) {
+      if (runner.getPhase() === 'PLAYING') {
+        campaignPausedByOverlayRef.current = true;
+        runner.setPhase('PAUSED');
+      }
+    } else if (campaignPausedByOverlayRef.current) {
+      campaignPausedByOverlayRef.current = false;
+      if (runner.getPhase() === 'PAUSED') {
+        runner.setPhase('PLAYING');
+      }
+    }
+  }, [gameMode, shopOpen, settingsOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const runner = runnerRef.current;
-      if (!runner) return;
+      if (showIntro || gameMode === 'SPECIAL_3D') return;
+      if (settingsOpen) {
+        if (e.code === 'Escape') setSettingsOpen(false);
+        return;
+      }
       if (shopOpen) {
         if (e.code === 'Escape') setShopOpen(false);
         return;
       }
+      const runner = runnerRef.current;
+      if (!runner) return;
       const currentPhase = runner.getPhase();
 
       if (currentPhase === 'TITLE_MENU') {
-        if (e.code === 'Enter' || e.code === 'Space') {
+        if (e.code === 'Enter') {
           e.preventDefault();
-          runner.startLevel(
-            selectedLevel,
-            0,
-            0,
-            save.equippedSword,
-            save.equippedPabloSkin,
-            save.equippedPablitoSkin
-          );
+          setGameMode('SPECIAL_3D');
         }
         return;
       }
@@ -207,6 +404,7 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (gameMode === 'SPECIAL_3D') return;
       const runner = runnerRef.current;
       if (!runner) return;
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
@@ -230,7 +428,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [selectedLevel, shopOpen, save.equippedSword, save.equippedPabloSkin, save.equippedPablitoSkin]);
+  }, [gameMode, shopOpen, settingsOpen, showIntro]);
 
   const handleToggleMute = useCallback(() => {
     const next = !sound.isMuted();
@@ -239,19 +437,22 @@ export default function App() {
     setHud((prev) => ({ ...prev, muted: next }));
   }, []);
 
-  const handleStartGame = useCallback(
-    (levelIdx: number) => {
-      runnerRef.current?.startLevel(
-        levelIdx,
-        0,
-        0,
-        save.equippedSword,
-        save.equippedPabloSkin,
-        save.equippedPablitoSkin
-      );
-    },
-    [save.equippedSword, save.equippedPabloSkin, save.equippedPablitoSkin]
-  );
+  const handleStartCampaign = useCallback(() => {
+    setGameMode('CAMPAIGN');
+    runnerRef.current?.startLevel(
+      0,
+      0,
+      0,
+      save.equippedSword,
+      save.equippedPabloSkin,
+      save.equippedPablitoSkin
+    );
+  }, [save.equippedSword, save.equippedPabloSkin, save.equippedPablitoSkin]);
+
+  const handleStartSpecial3D = useCallback(() => {
+    runnerRef.current?.setPhase('TITLE_MENU');
+    setGameMode('SPECIAL_3D');
+  }, []);
 
   const handleCanvasPointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     const runner = runnerRef.current;
@@ -283,7 +484,6 @@ export default function App() {
     const runner = runnerRef.current;
     if (!runner) return;
     const nextIdx = Math.min(LEVELS.length - 1, hud.levelIndex + 1);
-    setSelectedLevel(nextIdx);
     runner.startLevel(
       nextIdx,
       hud.score,
@@ -295,7 +495,14 @@ export default function App() {
   }, [hud.coins, hud.levelIndex, hud.score, save.equippedSword, save.equippedPabloSkin, save.equippedPablitoSkin]);
 
   const handleQuitToTitle = useCallback(() => {
+    setSettingsOpen(false);
+    setShopOpen(false);
+    setGameMode(null);
     runnerRef.current?.setPhase('TITLE_MENU');
+  }, []);
+
+  const handleRegisterSpecialRestart = useCallback((fn: (() => void) | null) => {
+    specialRestartRef.current = fn;
   }, []);
 
   const handleBuyOrEquipSword = useCallback(
@@ -363,46 +570,107 @@ export default function App() {
         height={VIEWPORT_H}
         onPointerDown={handleCanvasPointerDown}
         className={`w-full h-full object-contain bg-[#120e0b] italic font-['Times_New_Roman'] ${
-          phase === 'TITLE_MENU' ? 'hidden' : 'block'
+          gameMode === 'CAMPAIGN' ? 'block' : 'hidden'
         }`}
       />
 
-      {phase === 'TITLE_MENU' && (
-        <TitleScreen
-          selectedLevel={selectedLevel}
-          bestScore={save.bestScore}
-          rainbowCoins={save.rainbowCoins}
+      {gameMode === null && showIntro && (
+        <IntroScreen
           muted={muted}
-          onSelectLevel={setSelectedLevel}
-          onStartGame={handleStartGame}
-          onOpenShop={() => setShopOpen(true)}
           onToggleMute={handleToggleMute}
+          onFinish={() => setShowIntro(false)}
         />
       )}
 
-      {phase === 'PLAYING' && (
+      {gameMode === null && !showIntro && (
+        <TitleScreen
+          bestScore={save.bestScore}
+          rainbowCoins={save.rainbowCoins}
+          muted={muted}
+          user={user}
+          authReady={authReady}
+          authBusy={authBusy}
+          authError={authError}
+          onStartCampaign={handleStartCampaign}
+          onStartSpecial3D={handleStartSpecial3D}
+          onOpenShop={() => setShopOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onWatchIntro={() => setShowIntro(true)}
+          onToggleMute={handleToggleMute}
+          onSignIn={() => void handleSignIn()}
+          onSignOut={() => void handleSignOut()}
+          onDismissAuthError={() => setAuthError(null)}
+        />
+      )}
+
+      {gameMode === 'CAMPAIGN' && phase === 'PLAYING' && (
         <GameHud
           snap={hud}
-          showGamepad={showGamepad}
-          onToggleGamepad={() => setShowGamepad((v) => !v)}
+          showGamepad={settings.showGamepad}
+          onToggleGamepad={() => updateSettings({ showGamepad: !settings.showGamepad })}
           onPause={() => runnerRef.current?.setPhase('PAUSED')}
+          onOpenMenu={() => setSettingsOpen(true)}
           onToggleMute={handleToggleMute}
           onSwitchHero={() => runnerRef.current?.triggerAction('switch')}
           onTriggerDuo={() => runnerRef.current?.triggerAction('duo')}
-          onTouchHold={(key, active) => runnerRef.current?.setHeldInput(key, active)}
+          onTouchHold={(key, active) => {
+            if (key !== 'down') runnerRef.current?.setHeldInput(key, active);
+          }}
           onTouchAction={(action) => runnerRef.current?.triggerAction(action)}
         />
       )}
 
-      <GameModals
-        phase={phase}
-        snap={hud}
-        totalRainbowCoins={save.rainbowCoins}
-        onResume={handleResume}
-        onRetryLevel={handleRetryLevel}
-        onNextLevel={handleNextLevel}
+      {gameMode === 'CAMPAIGN' && !settingsOpen && !shopOpen && (
+        <GameModals
+          phase={phase}
+          snap={hud}
+          totalRainbowCoins={save.rainbowCoins}
+          onResume={handleResume}
+          onRetryLevel={handleRetryLevel}
+          onNextLevel={handleNextLevel}
+          onOpenShop={() => setShopOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onQuitToTitle={handleQuitToTitle}
+        />
+      )}
+
+      {gameMode === 'SPECIAL_3D' && (
+        <Special3DView
+          equippedSword={save.equippedSword}
+          equippedPabloSkin={save.equippedPabloSkin}
+          equippedPablitoSkin={save.equippedPablitoSkin}
+          totalRainbowCoins={save.rainbowCoins}
+          settings={settings}
+          shopOpen={shopOpen}
+          settingsOpen={settingsOpen}
+          onToggleGamepad={() => updateSettings({ showGamepad: !settings.showGamepad })}
+          onToggleMute={handleToggleMute}
+          onOpenShop={() => setShopOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onRainbowEarned={handleRainbowEarned}
+          onBestScore={handleBestScore}
+          onQuitToTitle={handleQuitToTitle}
+          onRegisterRestart={handleRegisterSpecialRestart}
+        />
+      )}
+
+      <SettingsModal
+        open={settingsOpen}
+        inGame={gameMode !== null}
+        settings={settings}
+        muted={muted}
+        onChangeSettings={updateSettings}
+        onToggleMute={handleToggleMute}
         onOpenShop={() => setShopOpen(true)}
-        onQuitToTitle={handleQuitToTitle}
+        onRestart={
+          gameMode === 'SPECIAL_3D'
+            ? () => specialRestartRef.current?.()
+            : gameMode === 'CAMPAIGN'
+              ? handleRetryLevel
+              : undefined
+        }
+        onQuitToTitle={gameMode !== null ? handleQuitToTitle : undefined}
+        onClose={() => setSettingsOpen(false)}
       />
 
       <ShopModal

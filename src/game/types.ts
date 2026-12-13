@@ -145,9 +145,20 @@ export interface HudSnapshot {
   bossName: string | null;
   bossHp: number;
   bossMaxHp: number;
+  boss2Name?: string | null;
+  boss2Hp?: number;
+  boss2MaxHp?: number;
+  rayitos?: number;
   lastDefeatedBy: string | null;
   muted: boolean;
   levelTimeSec: number;
+}
+
+export interface GameSettings {
+  volume: number;
+  voiceEnabled: boolean;
+  targetFps: 60 | 80 | 120;
+  showGamepad: boolean;
 }
 
 export interface SaveProgress {

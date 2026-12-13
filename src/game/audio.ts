@@ -1,4 +1,4 @@
-import { MusicTheme } from './types';
+import { HeroId, MusicTheme } from './types';
 
 interface MusicPattern {
   tempoMs: number;
@@ -8,10 +8,50 @@ interface MusicPattern {
   bass: number[];
 }
 
-// Edited upbeat chiptune/synth arrangements of iconic melodies per world
+export type VoiceCue =
+  | 'start'
+  | 'kick'
+  | 'box'
+  | 'brother'
+  | 'rainbow'
+  | 'portal'
+  | 'underwater'
+  | 'boss'
+  | 'rayito'
+  | 'hurt'
+  | 'victory';
+
+const VOICE_LINES: Record<HeroId, Record<VoiceCue, string[]>> = {
+  pablo: {
+    start: ['¡Vamos Pablito, a la aventura!', '¡Nadie detiene a Pablo y Pablito!'],
+    kick: ['¡Toma esta patada!', '¡Patada relámpago!'],
+    box: ['¡Caja abierta!', '¡Vamos por el tesoro!'],
+    brother: ['¡Te rescatamos, hermano!', '¡Uno más a salvo!'],
+    rainbow: ['¡Arcoíris Coins para la tienda!'],
+    portal: ['¡Al portal, Pablito!', '¡Cambio de mundo!'],
+    underwater: ['¡A nadar entre las medusas brillantes!'],
+    boss: ['¡Cuidado, ahí están la Rana y el Tiburón!', '¡Llegó el jefe gigante!'],
+    rayito: ['¡Primer rayito conseguido!', '¡Otro rayito brillante!'],
+    hurt: ['¡Au, cuidado con eso!'],
+    victory: ['¡Lo logramos, Pablito! ¡Victoria total!'],
+  },
+  pablito: {
+    start: ['¡Aquí va Pablito con mi galleta!', '¡Estoy listo, Pablo!'],
+    kick: ['¡Patadita ninja!', '¡Toma eso!'],
+    box: ['¡Sorpresa en la caja!', '¡Genial!'],
+    brother: ['¡Hermanito libre!', '¡Yuju, te salvamos!'],
+    rainbow: ['¡Brillan muchísimo estas monedas!'],
+    portal: ['¡Yuju, viajando por el portal!'],
+    underwater: ['¡Qué bonitas medusas brillantes!'],
+    boss: ['¡Guau, un tiburón y una rana gigantes!'],
+    rayito: ['¡Un rayito más para nosotros!'],
+    hurt: ['¡Auch, eso dolió!'],
+    victory: ['¡Somos los campeones, Pablo!'],
+  },
+};
+
 const MUSIC_PATTERNS: Record<MusicTheme, MusicPattern> = {
   forest: {
-    // Upbeat woodland folk-adventure motif
     tempoMs: 210,
     wave: 'triangle',
     bassWave: 'sine',
@@ -19,7 +59,6 @@ const MUSIC_PATTERNS: Record<MusicTheme, MusicPattern> = {
     bass: [220, 0, 220, 0, 174.61, 0, 196, 0, 220, 0, 196, 0, 164.81, 0, 220, 0],
   },
   mexico: {
-    // Festive Jarabe Tapatío / Fiesta Mexicana brass-marimba remix
     tempoMs: 155,
     wave: 'square',
     bassWave: 'triangle',
@@ -27,7 +66,6 @@ const MUSIC_PATTERNS: Record<MusicTheme, MusicPattern> = {
     bass: [196, 293.66, 196, 293.66, 196, 293.66, 196, 0, 174.61, 261.63, 196, 293.66, 196, 246.94, 196, 130.81],
   },
   island: {
-    // Sunny Caribbean Calypso steel-drum remix
     tempoMs: 175,
     wave: 'sine',
     bassWave: 'triangle',
@@ -35,7 +73,6 @@ const MUSIC_PATTERNS: Record<MusicTheme, MusicPattern> = {
     bass: [130.81, 0, 196, 130.81, 174.61, 0, 196, 0, 130.81, 0, 196, 130.81, 146.83, 0, 196, 0],
   },
   crystal: {
-    // Korobeiniki (Tetris) classic cavern synth remix
     tempoMs: 165,
     wave: 'triangle',
     bassWave: 'square',
@@ -43,7 +80,6 @@ const MUSIC_PATTERNS: Record<MusicTheme, MusicPattern> = {
     bass: [164.81, 246.94, 164.81, 246.94, 146.83, 220, 146.83, 220, 130.81, 196, 164.81, 246.94, 146.83, 220, 164.81, 0],
   },
   future: {
-    // Beethoven Ode to Joy / Cyber-Synthwave Future City remix
     tempoMs: 150,
     wave: 'sawtooth',
     bassWave: 'sawtooth',
@@ -51,7 +87,6 @@ const MUSIC_PATTERNS: Record<MusicTheme, MusicPattern> = {
     bass: [130.81, 130.81, 130.81, 130.81, 196, 196, 196, 196, 220, 220, 174.61, 174.61, 196, 196, 130.81, 0],
   },
   volcano: {
-    // Hall of the Mountain King dramatic boss-rush synth remix
     tempoMs: 145,
     wave: 'sawtooth',
     bassWave: 'triangle',
@@ -62,31 +97,80 @@ const MUSIC_PATTERNS: Record<MusicTheme, MusicPattern> = {
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
   private muted = false;
+  private volume = 0.8;
+  private voiceEnabled = true;
   private musicTimer: number | null = null;
   private musicStep = 0;
   private currentTheme: MusicTheme | null = null;
+  private specialLoopActive = false;
+  private specialAudio: HTMLAudioElement | null = null;
+  private lastVoiceMs = 0;
+  private lastFootstepMs = 0;
 
   private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.muted || this.volume <= 0.001) return null;
     if (!this.ctx && typeof window !== 'undefined') {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.volume;
+        this.masterGain.connect(this.ctx.destination);
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+    }
     return this.ctx;
+  }
+
+  public setVolume(vol: number) {
+    this.volume = Math.max(0, Math.min(1, vol));
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
+    }
+    if (this.specialAudio) {
+      this.specialAudio.volume = this.muted ? 0 : Math.min(1, this.volume * 0.9);
+    }
+  }
+
+  public getVolume(): number {
+    return this.volume;
+  }
+
+  public setVoiceEnabled(enabled: boolean) {
+    this.voiceEnabled = enabled;
+    if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
+  public isVoiceEnabled(): boolean {
+    return this.voiceEnabled;
   }
 
   public setMuted(muted: boolean) {
     this.muted = muted;
     if (muted) {
       this.stopMusicLoopOnly();
+      if (this.specialAudio) {
+        this.specialAudio.pause();
+      }
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } else if (this.specialLoopActive) {
+      this.startSpecialMusic(false);
     } else if (this.currentTheme) {
       this.startMusic(this.currentTheme);
+    }
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -95,6 +179,11 @@ class SoundEngine {
   }
 
   public startMusic(theme: MusicTheme) {
+    this.specialLoopActive = false;
+    if (this.specialAudio) {
+      this.specialAudio.pause();
+      this.specialAudio.currentTime = 0;
+    }
     this.currentTheme = theme;
     this.stopMusicLoopOnly();
     if (this.muted || typeof window === 'undefined') return;
@@ -120,6 +209,88 @@ class SoundEngine {
     }, pattern.tempoMs);
   }
 
+  // Real "One More Time" track extracted from the Rayman Legends video, with synth fallback
+  public startSpecialMusic(restart = false) {
+    this.currentTheme = null;
+    this.specialLoopActive = true;
+    this.stopMusicLoopOnly();
+    if (typeof window === 'undefined') return;
+
+    if (typeof Audio !== 'undefined') {
+      if (!this.specialAudio) {
+        this.specialAudio = new Audio('/assets/one_more_time.m4a');
+        this.specialAudio.loop = true;
+        this.specialAudio.preload = 'auto';
+      }
+      if (restart) {
+        try {
+          this.specialAudio.currentTime = 0;
+        } catch {
+          // ignore if metadata not loaded yet
+        }
+      }
+      this.specialAudio.volume = this.muted ? 0 : Math.min(1, this.volume * 0.9);
+      if (this.muted) return;
+
+      this.specialAudio.play().catch(() => {
+        if (this.specialLoopActive && !this.muted) {
+          this.startSpecialSynthFallback();
+        }
+      });
+      return;
+    }
+
+    if (!this.muted) {
+      this.startSpecialSynthFallback();
+    }
+  }
+
+  public pauseSpecialMusic() {
+    this.stopMusicLoopOnly();
+    if (this.specialAudio) {
+      this.specialAudio.pause();
+    }
+  }
+
+  private startSpecialSynthFallback() {
+    this.stopMusicLoopOnly();
+    const stepMs = 122;
+    const chordRoots = [293.66, 293.66, 293.66, 293.66, 329.63, 329.63, 369.99, 369.99];
+    const leadMelody = [587.33, 0, 739.99, 0, 880, 0, 739.99, 659.25, 587.33, 0, 659.25, 739.99, 0, 880, 987.77, 880];
+    this.musicStep = 0;
+
+    this.musicTimer = window.setInterval(() => {
+      if (this.muted) return;
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+
+      const step = this.musicStep % 16;
+      const bar = Math.floor(this.musicStep / 16) % chordRoots.length;
+      this.musicStep += 1;
+
+      if (step % 4 === 0) {
+        this.playTone(130, 44, 0.11, 'sine', 0.14);
+      }
+      if (step % 4 === 2) {
+        this.playNoise(0.035, 0.025, 4200);
+      }
+      const root = chordRoots[bar];
+      if (step % 2 === 0) {
+        const bassFreq = step % 4 === 2 ? root * 0.5 : root * 0.25;
+        this.playTone(bassFreq, bassFreq * 0.99, 0.1, 'sawtooth', 0.045);
+      }
+      if (step === 0 || step === 6 || step === 12) {
+        this.playTone(root, root, 0.18, 'triangle', 0.03);
+        this.playTone(root * 1.25, root * 1.25, 0.18, 'triangle', 0.025);
+        this.playTone(root * 1.5, root * 1.5, 0.18, 'sine', 0.025);
+      }
+      const lead = leadMelody[step];
+      if (lead > 0) {
+        this.playTone(lead, lead * 1.005, 0.14, 'square', 0.022);
+      }
+    }, stepMs);
+  }
+
   private stopMusicLoopOnly() {
     if (this.musicTimer !== null && typeof window !== 'undefined') {
       window.clearInterval(this.musicTimer);
@@ -129,7 +300,16 @@ class SoundEngine {
 
   public stopMusic() {
     this.currentTheme = null;
+    this.specialLoopActive = false;
     this.stopMusicLoopOnly();
+    if (this.specialAudio) {
+      this.specialAudio.pause();
+      try {
+        this.specialAudio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private playTone(
@@ -141,7 +321,7 @@ class SoundEngine {
     delay = 0
   ) {
     const ctx = this.ensureContext();
-    if (!ctx) return;
+    if (!ctx || !this.masterGain) return;
     const now = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -154,9 +334,47 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + duration + 0.02);
+  }
+
+  private playNoise(duration: number, volume: number, highpassHz = 900) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain) return;
+    const sampleRate = ctx.sampleRate;
+    const frameCount = Math.max(1, Math.floor(sampleRate * duration));
+    const buffer = ctx.createBuffer(1, frameCount, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / frameCount);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = highpassHz;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(volume, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    src.start();
+  }
+
+  public footstep(running = true) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const minInterval = running ? 175 : 270;
+    if (now - this.lastFootstepMs < minInterval) return;
+    this.lastFootstepMs = now;
+    const jitter = 0.92 + Math.random() * 0.16;
+    this.playTone(115 * jitter, 58, 0.045, 'triangle', 0.04);
+    this.playNoise(0.03, 0.018, 650);
   }
 
   public jump(isPablito: boolean) {
@@ -192,8 +410,31 @@ class SoundEngine {
   }
 
   public boxBreak() {
-    this.playTone(260, 85, 0.12, 'square', 0.1);
-    this.playTone(420, 160, 0.09, 'sawtooth', 0.07, 0.02);
+    this.playTone(260, 85, 0.12, 'square', 0.11);
+    this.playTone(420, 160, 0.09, 'sawtooth', 0.075, 0.02);
+    this.playNoise(0.09, 0.045, 700);
+  }
+
+  public portalWarp() {
+    this.playTone(220, 880, 0.36, 'sine', 0.11);
+    this.playTone(330, 1320, 0.32, 'triangle', 0.08, 0.06);
+  }
+
+  public waterSplash() {
+    this.playNoise(0.18, 0.05, 500);
+    this.playTone(380, 160, 0.18, 'sine', 0.09);
+  }
+
+  public lumCollect(step = 0) {
+    const scale = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+    const freq = scale[step % scale.length];
+    this.playTone(freq, freq * 1.12, 0.09, 'sine', 0.075);
+  }
+
+  public rayitoEarned(index: number) {
+    const base = 523.25 + index * 110;
+    this.playTone(base, base * 1.5, 0.18, 'triangle', 0.12);
+    this.playTone(base * 1.5, base * 2, 0.25, 'sine', 0.1, 0.09);
   }
 
   public enemyDefeat() {
@@ -256,6 +497,45 @@ class SoundEngine {
     notes.forEach((n, idx) => {
       this.playTone(n, n * 0.94, 0.26, 'sawtooth', 0.08, idx * 0.15);
     });
+  }
+
+  // Spanish dubbing ("doblaje") for Pablito and Pablo
+  public speakCharacterLine(hero: HeroId, cue: VoiceCue, force = false) {
+    if (this.muted || !this.voiceEnabled || this.volume <= 0.02) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!force && now - this.lastVoiceMs < 2400) return;
+    this.lastVoiceMs = now;
+
+    // Expressive voice chirp (works even without OS TTS voices)
+    if (hero === 'pablito') {
+      this.playTone(540, 740, 0.08, 'triangle', 0.06);
+      this.playTone(720, 880, 0.07, 'sine', 0.05, 0.07);
+    } else {
+      this.playTone(280, 380, 0.09, 'triangle', 0.06);
+      this.playTone(360, 430, 0.08, 'sine', 0.05, 0.07);
+    }
+
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const pool = VOICE_LINES[hero][cue];
+    if (!pool || pool.length === 0) return;
+    const line = pool[Math.floor(Math.random() * pool.length)];
+
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(line);
+      const voices = window.speechSynthesis.getVoices();
+      const esVoice =
+        voices.find((v) => v.lang.toLowerCase().startsWith('es-mx')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('es'));
+      if (esVoice) utter.voice = esVoice;
+      utter.lang = esVoice?.lang || 'es-MX';
+      utter.volume = Math.min(1, this.volume);
+      utter.pitch = hero === 'pablito' ? 1.45 : 0.96;
+      utter.rate = hero === 'pablito' ? 1.18 : 1.1;
+      window.speechSynthesis.speak(utter);
+    } catch {
+      // ignore speech synthesis restrictions
+    }
   }
 }
 
