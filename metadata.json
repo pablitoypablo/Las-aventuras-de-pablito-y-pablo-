@@ -1,0 +1,8 @@
+{
+  "name": "Las Aventuras de Pablito y Pablo",
+  "description": "Juego de aventuras en 2D con tres mundos ilustrados, monstruos únicos, jefes finales y combate en dúo entre Pablo y Pablito.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
